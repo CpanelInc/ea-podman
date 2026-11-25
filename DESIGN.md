@@ -212,6 +212,17 @@ expressible through the EAPodman UAPI):
   `podman create` fails, `webapp/` is moved back to the staged location before
   the container directory is removed. `--mount` specs are not rewritten.
 
+  The container's own output is logged beside `webapp/`, in
+  `<CONTAINERS-HOST-PATH>/logs/app.log`. The caller cannot name that path,
+  because the container name is only chosen during the install, so ea-podman adds
+  `--log-driver=k8s-file` and `--log-opt=path=<CONTAINERS-HOST-PATH>/logs/app.log`
+  itself, before the image, and creates `logs/` (mode `0700`). Both land in the
+  recorded `start_args`, so upgrades and restores replay them, and either one
+  recreates `logs/` if it has gone missing. Any other `--log-opt` the caller
+  passes (such as `max-size`) is kept. A caller that already gives
+  `--log-driver` or a `--log-opt` path keeps its own logging and gets no `logs/`
+  dir; that is what an older cpanel-webapp-plugin does.
+
   Giving `--webapp-dir` also records `webapp: true` on the container's entry
   in the root-owned registry (`/opt/cpanel/ea-podman/registered-containers.json`);
   every entry registered without it records `webapp: false`. The attribute is
