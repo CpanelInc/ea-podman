@@ -218,8 +218,10 @@ expressible through the EAPodman UAPI):
   `--log-driver=k8s-file` and `--log-opt=path=<CONTAINERS-HOST-PATH>/logs/app.log`
   itself, before the image, and creates `logs/` (mode `0700`). Both land in the
   recorded `start_args`, so upgrades and restores replay them, and either one
-  recreates `logs/` if it has gone missing. Any other `--log-opt` the caller
-  passes (such as `max-size`) is kept. A caller that already gives
+  recreates `logs/` if it has gone missing. The file is capped with
+  `--log-opt=max-size=10m` unless the caller passes its own `max-size`, since it
+  counts against the account's quota; any other `--log-opt` the caller passes is
+  kept. A caller that already gives
   `--log-driver` or a `--log-opt` path keeps its own logging and gets no `logs/`
   dir; that is what an older cpanel-webapp-plugin does.
 

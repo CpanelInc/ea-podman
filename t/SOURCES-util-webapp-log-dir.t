@@ -53,6 +53,19 @@ subtest '_add_webapp_log_args leaves a caller-chosen driver or path alone' => su
     }
 };
 
+subtest '_add_webapp_log_args caps the file when the caller did not' => sub {
+    my ( $changed, $args ) = _added( "-v", "/x:/app", "node:22" );
+    ok( $changed, "reports a change" );
+    is_deeply(
+        $args,
+        [ "-v", "/x:/app", "--log-driver=k8s-file", "--log-opt=path=$LOG_DIR/app.log", "--log-opt=max-size=10m", "node:22" ],
+        "a 10m cap is added, since the file counts against the account's quota"
+    );
+
+    ( undef, $args ) = _added( "--log-opt", "max-size=50m", "node:22" );
+    is( scalar( grep { m/max-size/ } @{$args} ), 1, "a cap given in the split form is the caller's, and not doubled" );
+};
+
 subtest '_ensure_webapp_log_dir creates logs/ only when the args log into it' => sub {
     my $tmp     = File::Temp->newdir();
     my $log_dir = "$tmp/logs";
@@ -65,6 +78,10 @@ subtest '_ensure_webapp_log_dir creates logs/ only when the args log into it' =>
     is( ( stat $log_dir )[2] & 07777, 0700, "logs/ is private to the account" );
 
     ok( !ea_podman::util::_ensure_webapp_log_dir( "$tmp", ["--log-opt=path=$log_dir/app.log"] ), "already there: nothing to do" );
+
+    rmdir $log_dir;
+    ok( ea_podman::util::_ensure_webapp_log_dir( "$tmp", [ "--log-opt", "path=$log_dir/app.log" ] ), "the split --log-opt form is recognised too" );
+    ok( -d $log_dir,                                                                                 "and logs/ is created for it" );
 };
 
 # The rest drives _ensure_latest_container() the way
@@ -118,7 +135,7 @@ sub _log_args_of {
 }
 
 SKIP: {
-    skip "these tests seed the container registry directly, which requires root", 3 if $> != 0;
+    skip "these tests seed the container registry directly, which requires root", 4 if $> != 0;
 
     subtest 'a --webapp-dir install logs into its own container dir' => sub {
         my $tmp    = File::Temp->newdir();
@@ -144,6 +161,23 @@ SKIP: {
         is( $conf->{start_args}[-1], "node:22", "the image is still the last recorded arg" );
 
         ok( -d $log_dir, "logs/ exists before the container first starts" );
+    };
+
+    subtest 'an install without --webapp-dir is left alone' => sub {
+        my $tmp  = File::Temp->newdir();
+        my $root = "$tmp/containers";
+        mkdir $root;
+
+        my $create = _run(
+            tmp            => $tmp,
+            container_root => $root,
+            container_name => "plain.bob.01",
+            opts           => { op => "install" },
+            start_args     => [ "--i-understand-the-risks-do-it-anyway", "redis:7" ],
+        );
+
+        is_deeply( _log_args_of($create), [], "no log flags are added to an ordinary container" );
+        ok( !-e "$root/plain.bob.01/logs", "and no logs/ dir is made" );
     };
 
     subtest 'an install that names its own log path keeps it' => sub {

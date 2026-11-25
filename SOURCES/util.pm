@@ -1845,24 +1845,45 @@ sub _webapp_log_dir {
 }
 
 # Point a --webapp-dir container's k8s-file log at $log_dir/app.log, inserted
-# before the image (the last arg). A caller that already chose a log driver or
-# a log path keeps its own, which is what an older cpanel-webapp-plugin passes;
-# any other --log-opt (max-size, say) is the caller's and is left as given.
-# Returns whether the args were changed. Pure args-in/args-out so it is
-# unit-testable.
+# before the image (the last arg), capped at 10m unless the caller set its own
+# max-size: the file is in the account's home and counts against its quota. A
+# caller that already chose a log driver or a log path keeps its own, which is
+# what an older cpanel-webapp-plugin passes. Returns whether the args were
+# changed. Pure args-in/args-out so it is unit-testable.
 sub _add_webapp_log_args {
     my ( $args, $log_dir ) = @_;
 
-    for my $idx ( 0 .. $#{$args} ) {
-        my $item = $args->[$idx];
-        my $next = $args->[ $idx + 1 ] // "";
+    return 0 if defined _log_opt( $args, "path" );
+    return 0 if grep { m/^--log-driver(?:=|\z)/ } @{$args};
 
-        return 0 if $item =~ m/^--log-driver(?:=|\z)/ || $item =~ m/^--log-opt=path=/;
-        return 0 if $item eq "--log-opt" && $next =~ m/^path=/;
+    my @log = ( "--log-driver=k8s-file", "--log-opt=path=$log_dir/app.log" );
+    push @log, "--log-opt=max-size=10m" if !defined _log_opt( $args, "max-size" );
+
+    splice( @{$args}, -1, 0, @log );
+    return 1;
+}
+
+# The value of a --log-opt <key>=..., in either the --log-opt=k=v or the
+# --log-opt k=v form, or undef.
+sub _log_opt {
+    my ( $args, $key ) = @_;
+
+    for my $idx ( 0 .. $#{$args} ) {
+        my $opt;
+        if ( $args->[$idx] eq "--log-opt" ) {
+            $opt = $args->[ $idx + 1 ] // "";
+        }
+        elsif ( $args->[$idx] =~ m/^--log-opt=(.*)\z/s ) {
+            $opt = $1;
+        }
+        else {
+            next;
+        }
+
+        return $1 if $opt =~ m/^\Q$key\E=(.*)\z/s;
     }
 
-    splice( @{$args}, -1, 0, "--log-driver=k8s-file", "--log-opt=path=$log_dir/app.log" );
-    return 1;
+    return;
 }
 
 # Create the container's logs/ dir if its recorded start args log into it. A
@@ -1873,7 +1894,7 @@ sub _ensure_webapp_log_dir {
 
     my $log_dir = _webapp_log_dir($container_dir);
     return 0 if -d $log_dir;
-    return 0 if !grep { index( $_, "--log-opt=path=$log_dir/" ) == 0 } @{$args};
+    return 0 if index( _log_opt( $args, "path" ) // "", "$log_dir/" ) != 0;
 
     File::Path::Tiny::mk( $log_dir, 0700 ) || die "Could not create “$log_dir”: $!\n";
     return 1;
