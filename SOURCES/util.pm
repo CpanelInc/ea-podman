@@ -1432,6 +1432,11 @@ To see a list of the available EasyApache 4 container-based packages, run the `/
             # into it must follow the move — both for the podman create below
             # and for the persisted start_args that upgrades replay.
             _rewrite_webapp_mounts( \@real_start_args, $webapp_source_dir, "$container_dir/webapp" ) if defined $webapp_source_dir;
+
+            # Only now is the container dir known, so the caller cannot name a
+            # log path inside it; ea-podman supplies it (persisted below, so
+            # upgrade and restore replay it).
+            _add_webapp_log_args( \@real_start_args, _webapp_log_dir($container_dir) ) if defined $webapp_source_dir;
         }
 
         # ensure the user isn’t specifying something they shouldn’t
@@ -1452,6 +1457,10 @@ To see a list of the available EasyApache 4 container-based packages, run the `/
           : $isrestore                 ? ( $opts->{webapp} ? 1 : 0 )
           : $isupgrade                 ? _is_registered_webapp($container_name)
           :                              0;
+
+        # conmon will not create the directory its log file goes in. Install
+        # makes it; upgrade and restore remake it if it has gone missing.
+        _ensure_webapp_log_dir( $container_dir, \@real_start_args ) if $webapp;
 
         # then add the ports if any, binding web app ports to loopback only
         # so the reverse proxy (which always talks to 127.0.0.1) remains the
@@ -1827,6 +1836,68 @@ sub _rewrite_webapp_mounts {
     }
 
     return;
+}
+
+# Beside webapp/, so the application cannot reach its logs through its /app mount.
+sub _webapp_log_dir {
+    my ($container_dir) = @_;
+    return "$container_dir/logs";
+}
+
+# Point a --webapp-dir container's k8s-file log at $log_dir/app.log, inserted
+# before the image (the last arg), capped at 10m unless the caller set its own
+# max-size: the file is in the account's home and counts against its quota. A
+# caller that already chose a log driver or a log path keeps its own, which is
+# what an older cpanel-webapp-plugin passes. Returns whether the args were
+# changed. Pure args-in/args-out so it is unit-testable.
+sub _add_webapp_log_args {
+    my ( $args, $log_dir ) = @_;
+
+    return 0 if defined _log_opt( $args, "path" );
+    return 0 if grep { m/^--log-driver(?:=|\z)/ } @{$args};
+
+    my @log = ( "--log-driver=k8s-file", "--log-opt=path=$log_dir/app.log" );
+    push @log, "--log-opt=max-size=10m" if !defined _log_opt( $args, "max-size" );
+
+    splice( @{$args}, -1, 0, @log );
+    return 1;
+}
+
+# The value of a --log-opt <key>=..., in either the --log-opt=k=v or the
+# --log-opt k=v form, or undef.
+sub _log_opt {
+    my ( $args, $key ) = @_;
+
+    for my $idx ( 0 .. $#{$args} ) {
+        my $opt;
+        if ( $args->[$idx] eq "--log-opt" ) {
+            $opt = $args->[ $idx + 1 ] // "";
+        }
+        elsif ( $args->[$idx] =~ m/^--log-opt=(.*)\z/s ) {
+            $opt = $1;
+        }
+        else {
+            next;
+        }
+
+        return $1 if $opt =~ m/^\Q$key\E=(.*)\z/s;
+    }
+
+    return;
+}
+
+# Create the container's logs/ dir if its recorded start args log into it. A
+# container whose log lives elsewhere (one installed by an older plugin) is
+# left alone.
+sub _ensure_webapp_log_dir {
+    my ( $container_dir, $args ) = @_;
+
+    my $log_dir = _webapp_log_dir($container_dir);
+    return 0 if -d $log_dir;
+    return 0 if index( _log_opt( $args, "path" ) // "", "$log_dir/" ) != 0;
+
+    File::Path::Tiny::mk( $log_dir, 0700 ) || die "Could not create “$log_dir”: $!\n";
+    return 1;
 }
 
 sub _file_write_chmod {
